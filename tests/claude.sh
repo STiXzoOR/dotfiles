@@ -548,16 +548,16 @@ t "N6.3" "a hand-placed real directory is moved out of the skills tree to backup
   [ "$(ls "$W/home/.claude/backups/skills" | grep -c "^find-docs\.[0-9]*$")" -eq 1 ] &&
   [ "$(cat "$W"/home/.claude/backups/skills/find-docs.*/SKILL.md)" = old ] &&
   [ "$(ls "$W/home/.claude/skills" | grep -c "find-docs")" -eq 0 ] &&
-  [ "$(grep -c "^npx -y skills@1.7.0 add" "$W/log")" -eq 1 ]'
+  [ "$(grep -c "^npx -y skills@1.7.0 add upstash/context7 --skill find-docs " "$W/log")" -eq 1 ]'
 t "N6.4" "an already-installed (symlinked) skill is left alone" '
   W=$(sandbox); _stubs "$W"; mkdir -p "$W/home/.claude/skills" "$W/home/.agents/skills/find-docs"
   ln -s ../../.agents/skills/find-docs "$W/home/.claude/skills/find-docs"
-  _full_run "$W"; [ "$(grep -c "^npx" "$W/log")" -eq 0 ] &&
+  _full_run "$W"; [ "$(grep -c "^npx .*--skill find-docs " "$W/log")" -eq 0 ] &&
   [ "$(ls "$W/home/.claude/skills" | grep -c "\.bak\.")" -eq 0 ]'
 t "N6.6" "a dangling skill symlink is not installed: it is removed and the skill reinstalled" '
   W=$(sandbox); _stubs "$W"; mkdir -p "$W/home/.claude/skills"
   ln -s ../../.agents/skills/find-docs "$W/home/.claude/skills/find-docs"
-  _full_run "$W"; [ "$(grep -c "^npx -y skills@1.7.0 add" "$W/log")" -eq 1 ] &&
+  _full_run "$W"; [ "$(grep -c "^npx -y skills@1.7.0 add upstash/context7 --skill find-docs " "$W/log")" -eq 1 ] &&
   [ ! -L "$W/home/.claude/skills/find-docs" ]'
 t "N6.5" "a failing skills install fails the run and names the skill" '
   W=$(sandbox); _stubs "$W"; ! _full_run "$W" STUB_FAIL_npx=1 &&

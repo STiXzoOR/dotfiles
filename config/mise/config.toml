@@ -33,6 +33,12 @@ pnpm = "latest"
 yarn = "latest"
 uv = "latest"
 
+# Native binaries from GitHub releases, checked against the release's checksums
+# and pinned in mise.lock. git-twig is here and not under npm: its launcher
+# rewrites bin/git-twig.js into the native binary on first run, and the npm
+# backend's bin shim always runs that file through node, so the second run fails.
+"github:leostera/git-twig" = "latest" # copy-on-write git worktrees
+
 #############################################################################
 # npm-backed CLIs
 #

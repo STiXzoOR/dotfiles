@@ -12,3 +12,9 @@
 # find-docs -- current library docs through the ctx7 CLI (config/mise/config.toml).
 # Replaces the context7 MCP server.
 upstash/context7 find-docs
+
+# git-twig -- copy-on-write git worktrees (the git-twig CLI is in config/mise/config.toml).
+# The skill lives under crates/, which the skills CLI does not search, so the
+# source is the directory URL; the repo-level .agents/skills holds only the
+# project's own release skill.
+https://github.com/leostera/git-twig/tree/main/crates/git-twig/skills/git-twig git-twig
