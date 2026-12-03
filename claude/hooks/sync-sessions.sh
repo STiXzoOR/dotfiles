@@ -64,9 +64,8 @@ find_plugin_script() {
   return 1
 }
 
-# The plugin script carries a `#!/usr/bin/env python3` shebang, so prefer
-# executing it directly; fall back to an interpreter that exists on a stock
-# macOS, since a hook does not inherit an interactive shell's PATH.
+# The launcher below needs an interpreter. Prefer paths that exist without an
+# interactive shell, since a hook does not inherit that shell's PATH.
 find_python() {
   local candidate
   for candidate in "$HOME/.claude/skills/recall/.venv/bin/python3" /usr/bin/python3 /opt/homebrew/bin/python3; do
@@ -89,14 +88,22 @@ if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 1048576 ]; t
   tail -n 500 "$LOG" > "$LOG.tmp" 2>/dev/null && mv -f "$LOG.tmp" "$LOG"
 fi
 
+# The vault sits in iCloud Drive, which evicts notes to dataless placeholders,
+# and a process that has not opted in gets EDEADLK ("Resource deadlock
+# avoided") when it reads one, so the sync died whenever its note had been
+# evicted. The launcher opts this process in to downloading them on demand
+# (setiopolicy_np: IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES = 3, process
+# scope = 0, on = 2), then runs the plugin script in that same process. The
+# script needs only the standard library, so any python3 will do.
+launcher='import ctypes, runpy, sys
+ctypes.CDLL(None).setiopolicy_np(3, 0, 2)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")'
+
 {
   echo "=== $(date '+%Y-%m-%d %H:%M:%S') sync via $script ==="
-  if [ -x "$script" ]; then
-    "$script" sync
-  else
-    python_bin=$(find_python)
-    [ -n "$python_bin" ] && "$python_bin" "$script" sync
-  fi
+  python_bin=$(find_python)
+  [ -n "$python_bin" ] && "$python_bin" -c "$launcher" "$script" sync
   echo "sync exit: $?"
 } >> "$LOG" 2>&1
 

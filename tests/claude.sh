@@ -787,4 +787,26 @@ t "SW.9" "the SessionStart mode prints nothing and spares the worktree the sessi
 t "SW.10" "the settings template runs the sweep at session start" \
   'jq -r ".hooks.SessionStart[].hooks[].command" claude/settings.template.json | grep -qx "bash \$HOME/.claude/hooks/worktree-sweep.sh --session"'
 
+section "SY — session sync hook"
+# The vault lives in iCloud Drive, which evicts notes to dataless placeholders.
+# A process that has not opted in to materialising them gets EDEADLK
+# ("Resource deadlock avoided") on read, which killed the sync on every turn.
+# The stub plugin script reports the policy it runs under and what it got on stdin.
+_sy_run() { # _sy_run <dir> -- run the hook with a stub plugin script, print what the stub saw
+  local W=$1
+  mkdir -p "$W/home"
+  cat >"$W/claude-sessions" <<'PY'
+#!/usr/bin/env python3
+import ctypes, sys
+policy = ctypes.CDLL(None).getiopolicy_np(3, 0)  # IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, process scope
+open(sys.argv[0] + ".out", "w").write("%d %s %s" % (policy, " ".join(sys.argv[1:]), sys.stdin.read()))
+PY
+  chmod +x "$W/claude-sessions"
+  printf '{"session_id":"s1"}' |
+    env -i HOME="$W/home" PATH=/usr/bin:/bin CLAUDE_SESSIONS_BIN="$W/claude-sessions" bash claude/hooks/sync-sessions.sh >"$W/stdout" 2>&1
+  cat "$W/claude-sessions.out" 2>/dev/null
+}
+t "SY.1" "sync runs the plugin script with iCloud downloads on (EDEADLK fix)" \
+  'W=$(mktemp -d); out=$(_sy_run "$W"); [ "$out" = "2 sync {\"session_id\":\"s1\"}" ] && [ ! -s "$W/stdout" ]'
+
 finish
