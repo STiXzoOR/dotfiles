@@ -332,8 +332,8 @@ cmd_link() {
     if [ "$rel" = ssh/config ]; then
       mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
       link_one "$PRIVATE_DIR/$rel" "$HOME/.ssh/config.private" "ssh/config (as ~/.ssh/config.private)" || rc=1
-      dotfiles_ensure_ssh_include || rc=1
       dotfiles_ensure_ssh_kex || rc=1
+      dotfiles_ensure_ssh_include || rc=1
     elif is_mapped "$rel"; then
       link_one "$PRIVATE_DIR/$rel" "$PUBLIC_DIR/$rel" "$rel" || rc=1
     fi
