@@ -734,6 +734,7 @@ GH
   chmod +x "$W/bin/gh"
   git -C "$W/repo" config dotfiles.worktreeSweep true
   git -C "$W/repo" config dotfiles.worktreeBranchPrefix feat/
+  git -C "$W/repo" config dotfiles.worktreeSweepQuietHours 0   # the in-use tests set their own
   p=$(_wt_create "$W" ab1-x)
   git -C "$p" -c user.name=t -c user.email=t@t commit -q --allow-empty -m work
   git -C "$p" push -q origin feat/ab1-x 2>/dev/null
@@ -797,11 +798,45 @@ t "SW.12" "--only without a merged PR keeps everything, says why and fails" '
   W=$(sandbox); _sw_env "$W"
   ! _sw_run "$W" --only "$W/repo/.claude/worktrees/ab1-x" && _sw_kept "$W" &&
   grep -q "kept .*ab1-x: no merged PR" "$W/sw.err"'
-t "SW.13" "--only runs from inside the worktree itself, with no repo argument" '
+t "SW.13" "--only runs from inside the worktree itself, with no repo argument, and ignores the in-use checks" '
   W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main; h=$PWD/claude/hooks/worktree-sweep.sh
+  git -C "$W/repo" config --unset dotfiles.worktreeSweepQuietHours
   p=$W/repo/.claude/worktrees/ab1-x
   (cd "$p" && env -i HOME="$W/home" PATH="$W/bin:/usr/bin:/bin" bash "$h" --only "$p" >"$W/sw.out" 2>"$W/sw.err") &&
   _sw_gone "$W"'
+
+# In use: a worktree someone is still working in is never swept automatically,
+# however merged it looks. _sw_quiet backdates its git activity so only the
+# signal under test can keep it.
+_sw_quiet() { # _sw_quiet <dir> -- default quiet period, git activity long ago
+  git -C "$1/repo" config --unset dotfiles.worktreeSweepQuietHours
+  touch -t 202601010000 "$(git -C "$1/repo/.claude/worktrees/ab1-x" rev-parse --absolute-git-dir)/logs/HEAD"
+}
+_sw_transcript() { # _sw_transcript <dir> <tool dir> <touch -t stamp or ""> -- a session transcript that worked in ab1-x
+  local f="$1/home/$2/s.jsonl"
+  mkdir -p "$(dirname "$f")"
+  printf "{\"cwd\":\"%s/src\"}\n" "$(cd "$1/repo/.claude/worktrees/ab1-x" && pwd -P)" >"$f"
+  [ -z "$3" ] || touch -t "$3" "$f"
+}
+t "SW.14" "a process working inside the worktree keeps it" '
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main
+  (cd "$W/repo/.claude/worktrees/ab1-x" && exec /bin/sleep 30) & pid=$!
+  /bin/sleep 1; _sw_run "$W"; kill "$pid" 2>/dev/null; _sw_kept "$W"'
+t "SW.15" "a commit or checkout within the quiet period keeps it" '
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main
+  git -C "$W/repo" config --unset dotfiles.worktreeSweepQuietHours; _sw_run "$W"; _sw_kept "$W"'
+t "SW.16" "a Claude Code or Codex session that worked in it within the quiet period keeps it" '
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main; _sw_quiet "$W"
+  _sw_transcript "$W" .codex/sessions/2026/12/03 ""; _sw_run "$W"; _sw_kept "$W" &&
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main; _sw_quiet "$W"
+  _sw_transcript "$W" .claude/projects/-x ""; _sw_run "$W"; _sw_kept "$W"'
+t "SW.17" "once the quiet period passes with nobody in it, it goes" '
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main; _sw_quiet "$W"
+  _sw_transcript "$W" .claude/projects/-x 202601010000; _sw_run "$W" && _sw_gone "$W"'
+t "SW.18" "--dry-run says why it keeps a worktree in use" '
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main
+  git -C "$W/repo" config --unset dotfiles.worktreeSweepQuietHours
+  _sw_run "$W" --dry-run && grep -q "would keep .*ab1-x: .*git activity" "$W/sw.out"'
 
 section "SY — session sync hook"
 # The vault lives in iCloud Drive, which evicts notes to dataless placeholders.

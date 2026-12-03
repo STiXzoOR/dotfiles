@@ -35,7 +35,11 @@ APFS. That covers `EnterWorktree`, `claude --worktree`, subagents with
   3. The script removes the worktree and both branches only when the worktree
      is clean and the merged PR's head is its current commit. Otherwise it
      keeps everything and says why: report that and stop, do not force it.
-- Any other merged worktree is retired at the next session start in that repo.
+- Any other merged worktree is retired at a later session start in that repo,
+  but never while someone may still be working in it: a process running in
+  it, a Claude Code or Codex session that worked in it, or git activity in it
+  within the quiet period (`dotfiles.worktreeSweepQuietHours`, default 24)
+  keeps it. `worktree-sweep.sh --dry-run <repo>` shows why each one stays.
 - Use the `git-twig` skill and `git twig` directly only for what the hook does
   not cover: a worktree outside a Claude Code session, `git twig list`,
   `adopt`, `move`, `lock`, `prune` or `repair`. Ask before removing, moving or

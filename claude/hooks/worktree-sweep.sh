@@ -19,11 +19,17 @@
 #     (recorded by worktree-create.sh as branch.<b>.dotfilesBase, else
 #     dotfiles.worktreeBase, else origin's default branch);
 #   - that PR's head is exactly the branch's current commit, so nothing was
-#     committed after the merge.
+#     committed after the merge;
+#   - nobody is still working in it: no running process has its working
+#     directory inside it (a terminal, a dev server, an agent's shell), no
+#     Claude Code or Codex session worked in it during the quiet period, and
+#     git saw no commit, checkout or reset in it during that period. The quiet
+#     period is dotfiles.worktreeSweepQuietHours, 24 by default.
 # A squash merge leaves the branch looking unmerged to git, which is why the
 # PR, not `git branch --merged`, is the evidence.
 #
-# --only retires just that worktree, under the same conditions, so the session
+# --only retires just that worktree, under the same conditions except the
+# in-use ones (its own session is what is using it), so the session
 # that owns it can clean up as soon as its PR merges instead of leaving it for
 # the next session. The repo defaults to the worktree's own, so it runs from
 # inside the worktree. When a condition fails it keeps everything, says which
@@ -80,6 +86,32 @@ base_of() { # base_of <root> <branch>
   printf '%s' "${b#origin/}"
 }
 
+# in_use <worktree> <quiet minutes> -- why someone may still be working in it, or nothing
+in_use() {
+  local wt=$1 mins=$2 real lsof_bin gitdir hits
+  real=$(cd "$wt" 2>/dev/null && pwd -P) || return 0
+  lsof_bin=/usr/sbin/lsof
+  [ -x "$lsof_bin" ] || lsof_bin=$(command -v lsof 2>/dev/null)
+  if [ -n "$lsof_bin" ] && "$lsof_bin" -a -d cwd -Fn 2>/dev/null |
+    awk -v r="n$real" '$0 == r || index($0, r "/") == 1 { f = 1 } END { exit !f }'; then
+    echo "a running process is working in it"
+    return 0
+  fi
+  [ "$mins" -gt 0 ] || return 0
+  gitdir=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)
+  if [ -n "$gitdir" ] && [ -n "$(find "$gitdir/logs/HEAD" -mmin "-$mins" 2>/dev/null)" ]; then
+    echo "git activity in it in the last $((mins / 60))h"
+    return 0
+  fi
+  # Both tools write "cwd":"<dir>" into their session transcripts.
+  hits=$(find "$HOME/.claude/projects" "$HOME/.codex/sessions" -name '*.jsonl' -mmin "-$mins" -print0 2>/dev/null |
+    xargs -0 grep -lF -e "\"cwd\":\"$real\"" -e "\"cwd\":\"$real/" -e "\"cwd\":\"$wt\"" -e "\"cwd\":\"$wt/" 2>/dev/null)
+  if [ -n "$hits" ]; then
+    echo "a Claude Code or Codex session worked in it in the last $((mins / 60))h"
+  fi
+  return 0
+}
+
 retire() { # retire <root> <path> <branch> <base> <pr>
   local root=$1 path=$2 branch=$3 base=$4 pr=$5
   if [ "$dry_run" -eq 1 ]; then
@@ -100,26 +132,38 @@ sweep() { # sweep <root>
   opted_in "$root" || { reason="the repo has not opted in (git config dotfiles.worktreeSweep true)"; return 0; }
   command -v gh >/dev/null 2>&1 || { reason="gh not found"; echo "worktree-sweep: gh not found, nothing swept" >&2; return 0; }
   prefix=$(git -C "$root" config --get dotfiles.worktreeBranchPrefix 2>/dev/null) || prefix=worktree-
+  quiet=$(git -C "$root" config --get dotfiles.worktreeSweepQuietHours 2>/dev/null) || quiet=24
+  case "$quiet" in "" | *[!0-9]*) quiet=24 ;; esac
+
+  # keep <reason>: --only reports it at the end; --dry-run reports it now.
+  keep() {
+    reason=$1
+    [ "$dry_run" -eq 1 ] && [ -z "$only" ] && echo "would keep $path: $1"
+    return 0
+  }
 
   consider() {
-    local base pr
+    local base pr why
     [ "$first" -eq 1 ] && { first=0; return 0; }   # the main checkout
     [ -n "$path" ] || return 0
     if [ -n "$only" ]; then
       [ "$(cd "$path" 2>/dev/null && pwd -P)" = "$only" ] || return 0
       found=1
     fi
-    # Each reason is reported only in --only mode; the full sweep stays quiet.
-    [ "$locked" -eq 0 ] || { reason="it is locked"; return 0; }
-    [ "$detached" -eq 0 ] && [ -n "$branch" ] || { reason="it has no branch checked out"; return 0; }
-    case "$branch" in "$prefix"*) ;; *) reason="branch $branch is outside the prefix $prefix"; return 0 ;; esac
+    [ "$locked" -eq 0 ] || { keep "it is locked"; return 0; }
+    [ "$detached" -eq 0 ] && [ -n "$branch" ] || { keep "it has no branch checked out"; return 0; }
+    case "$branch" in "$prefix"*) ;; *) keep "branch $branch is outside the prefix $prefix"; return 0 ;; esac
     [ -n "$skip" ] && [ "$path" = "$skip" ] && return 0
-    [ -d "$path" ] || { reason="it is missing"; return 0; }
-    [ -z "$(git -C "$path" status --porcelain 2>/dev/null)" ] || { reason="it has uncommitted or untracked files"; return 0; }
+    [ -d "$path" ] || { keep "it is missing"; return 0; }
+    [ -z "$(git -C "$path" status --porcelain 2>/dev/null)" ] || { keep "it has uncommitted or untracked files"; return 0; }
+    if [ -z "$only" ]; then
+      why=$(in_use "$path" $((quiet * 60)))
+      [ -z "$why" ] || { keep "in use: $why"; return 0; }
+    fi
     base=$(base_of "$root" "$branch")
-    [ -n "$base" ] || { reason="the branch it started from is unknown"; return 0; }
+    [ -n "$base" ] || { keep "the branch it started from is unknown"; return 0; }
     pr=$(merged_pr "$root" "$branch" "$base" "$head")
-    [ -n "$pr" ] || { reason="no merged PR from $branch into $base at ${head:0:9}"; return 0; }
+    [ -n "$pr" ] || { keep "no merged PR from $branch into $base at ${head:0:9}"; return 0; }
     retire "$root" "$path" "$branch" "$base" "$pr" && retired=1
   }
 
