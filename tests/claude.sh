@@ -620,4 +620,77 @@ t "N13.6" "an exported CLAUDE_CONFIG_DIR never reaches the claude stub" '
   W=$(sandbox); _stubs "$W"; ( export CLAUDE_CONFIG_DIR="$W/leak"; _full_run "$W" )
   [ "$(grep -c "^LEAK" "$W/log")" -eq 0 ] && [ "$(grep -c "^claude " "$W/log")" -ge 1 ]'
 
+#############################################################################
+section "WT — Claude Code worktrees go through git twig (WorktreeCreate/Remove)"
+#############################################################################
+# The hooks replace Claude Code's own `git worktree add`, which the superpowers
+# using-git-worktrees skill reaches through EnterWorktree. A stub git-twig
+# records the call and does what twig does minus the copy-on-write: an ordinary
+# linked worktree.
+
+_wt_env() { # _wt_env <dir> -- a repo with an origin, a stub twig, a sandbox HOME
+  local W=$1
+  mkdir -p "$W/bin" "$W/home/.claude"
+  printf '#!/bin/sh\necho "twig $*" >>"%s/twig.log"\nshift\nexec git worktree add "$@"\n' "$W" >"$W/bin/git-twig"
+  chmod +x "$W/bin/git-twig"
+  git init -q -b main "$W/origin"
+  git -C "$W/origin" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
+  git clone -q "$W/origin" "$W/repo"
+  git -C "$W/repo" checkout -q -b feature
+  git -C "$W/repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m local-only
+}
+_wt_create() { # _wt_create <dir> <name> [extra PATH] -- run the hook from the repo
+  printf '{"hook_event_name":"WorktreeCreate","cwd":"%s","name":"%s"}' "$1/repo" "$2" |
+    env -i HOME="$1/home" PATH="${3:-$1/bin}:/usr/bin:/bin" bash claude/hooks/worktree-create.sh 2>"$1/err"
+}
+
+t "WT.1" "the create hook prints only the new worktree path, made by git twig on worktree-<name>" '
+  W=$(sandbox); _wt_env "$W"; out=$(_wt_create "$W" bold-oak)
+  p="$W/repo/.claude/worktrees/bold-oak"
+  [ -d "$p" ] && { [ "$out" = "$(cd "$p" && pwd -P)" ] || [ "$out" = "$p" ]; } &&
+  [ "$(git -C "$p" branch --show-current)" = worktree-bold-oak ] &&
+  grep -q "^twig new -b worktree-bold-oak " "$W/twig.log"'
+t "WT.2" "the default base is the remote default branch, not the current local branch" '
+  W=$(sandbox); _wt_env "$W"; _wt_create "$W" fresh >/dev/null &&
+  [ "$(git -C "$W/repo/.claude/worktrees/fresh" rev-parse HEAD)" = "$(git -C "$W/origin" rev-parse main)" ]'
+t "WT.3" "worktree.baseRef = head branches from the local HEAD" '
+  W=$(sandbox); _wt_env "$W"; echo "{\"worktree\":{\"baseRef\":\"head\"}}" >"$W/home/.claude/settings.json"
+  _wt_create "$W" local >/dev/null &&
+  [ "$(git -C "$W/repo/.claude/worktrees/local" rev-parse HEAD)" = "$(git -C "$W/repo" rev-parse feature)" ]'
+t "WT.4" "without git twig it falls back to git worktree add and still succeeds" '
+  W=$(sandbox); _wt_env "$W"; rm "$W/bin/git-twig"; out=$(_wt_create "$W" plain) &&
+  [ -n "$out" ] && [ "$(git -C "$W/repo/.claude/worktrees/plain" branch --show-current)" = worktree-plain ]'
+t "WT.5" "an existing worktree of that name is reused, not recreated" '
+  W=$(sandbox); _wt_env "$W"; a=$(_wt_create "$W" again) && b=$(_wt_create "$W" again) &&
+  [ "$a" = "$b" ] && [ "$(grep -c "^twig new" "$W/twig.log")" -eq 1 ]'
+t "WT.6" "gitignored files named in .worktreeinclude are copied in; others are not" '
+  W=$(sandbox); _wt_env "$W"
+  printf ".env\nsecret.txt\n" >"$W/repo/.gitignore"; printf ".env\n" >"$W/repo/.worktreeinclude"
+  echo A=1 >"$W/repo/.env"; echo s >"$W/repo/secret.txt"
+  _wt_create "$W" inc >/dev/null &&
+  [ "$(cat "$W/repo/.claude/worktrees/inc/.env")" = A=1 ] && [ ! -e "$W/repo/.claude/worktrees/inc/secret.txt" ]'
+t "WT.7" "a malformed name is refused with a non-zero exit, so Claude Code aborts" '
+  W=$(sandbox); _wt_env "$W"; ! _wt_create "$W" "../escape" >/dev/null && [ ! -e "$W/repo/.claude/escape" ]'
+t "WT.11" "a repo with a gitignored .worktrees/ (the superpowers convention) gets the worktree there" '
+  W=$(sandbox); _wt_env "$W"; mkdir "$W/repo/.worktrees"; printf ".worktrees/\n" >"$W/repo/.gitignore"
+  out=$(_wt_create "$W" side) && [ "$(git -C "$W/repo/.worktrees/side" branch --show-current)" = worktree-side ] &&
+  [ ! -e "$W/repo/.claude/worktrees/side" ]'
+t "WT.12" "an unignored .worktrees/ is not used, so the checkout can never be committed" '
+  W=$(sandbox); _wt_env "$W"; mkdir "$W/repo/.worktrees"
+  _wt_create "$W" safe >/dev/null && [ -d "$W/repo/.claude/worktrees/safe" ] && [ ! -e "$W/repo/.worktrees/safe" ]'
+t "WT.8" "the remove hook removes the worktree and deletes a merged worktree branch" '
+  W=$(sandbox); _wt_env "$W"; p=$(_wt_create "$W" gone) && [ -d "$p" ] &&
+  printf "{\"hook_event_name\":\"WorktreeRemove\",\"cwd\":\"%s\",\"worktree_path\":\"%s\"}" "$W/repo" "$p" |
+    env -i HOME="$W/home" PATH="$W/bin:/usr/bin:/bin" bash claude/hooks/worktree-remove.sh 2>/dev/null &&
+  [ ! -e "$p" ] && ! git -C "$W/repo" rev-parse -q --verify refs/heads/worktree-gone >/dev/null'
+t "WT.9" "the remove hook keeps a worktree branch that holds unmerged commits" '
+  W=$(sandbox); _wt_env "$W"; p=$(_wt_create "$W" work) && [ -d "$p" ] &&
+  git -C "$p" -c user.name=t -c user.email=t@t commit -q --allow-empty -m wip &&
+  printf "{\"hook_event_name\":\"WorktreeRemove\",\"cwd\":\"%s\",\"worktree_path\":\"%s\"}" "$W/repo" "$p" |
+    env -i HOME="$W/home" PATH="$W/bin:/usr/bin:/bin" bash claude/hooks/worktree-remove.sh 2>/dev/null &&
+  [ ! -e "$p" ] && git -C "$W/repo" rev-parse -q --verify refs/heads/worktree-work >/dev/null'
+t "WT.10" "the settings template registers both worktree hooks" '
+  [ "$(jq -r ".hooks.WorktreeCreate[0].hooks[0].command" claude/settings.template.json)" = "bash \$HOME/.claude/hooks/worktree-create.sh" ] &&
+  [ "$(jq -r ".hooks.WorktreeRemove[0].hooks[0].command" claude/settings.template.json)" = "bash \$HOME/.claude/hooks/worktree-remove.sh" ]'
+
 finish
