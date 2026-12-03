@@ -105,6 +105,7 @@ url_api = "https://api.github.com/repos/leostera/git-twig/releases/assets/788814
 
 [tools."github:leostera/git-twig"."platforms.macos-arm64"]
 checksum = "sha256:3bc6ea5e9d5c2b3ec1f414e043c54f64bada292dfd1a1ada271375496803637e"
+checksum_source = "mise-versions"
 url = "https://github.com/leostera/git-twig/releases/download/v0.6.0/git-twig-v0.6.0-aarch64-apple-darwin.tar.gz"
 url_api = "https://api.github.com/repos/leostera/git-twig/releases/assets/788814602"
 
@@ -215,8 +216,8 @@ specifiers = ["latest"]
 allow_builds = "true"
 
 [[tools."npm:@openai/codex"]]
-version = "0.155.1"
-aube = { path = "locks/npm-openai-codex/0.155.1", digest = "sha256:fb4c9ddab45aefa223a5b6242781a49e8bf7afa5bc1ef5cfc120d283efbc7a2f" }
+version = "0.172.0"
+aube = { path = "locks/npm-openai-codex/0.172.0", digest = "sha256:f3ce585054a22fbc39b88b42a51c8ae634fc895a488d2ee98b4e2cb0ac99d1db" }
 backend = "npm:@openai/codex"
 specifiers = ["latest"]
 
