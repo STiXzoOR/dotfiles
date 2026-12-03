@@ -50,6 +50,46 @@ SSH_EOF
   chmod 600 "$ssh_config"
 }
 
+# Make ssh prefer post-quantum key exchange.
+#
+# macOS's /etc/ssh/crypto.conf (pulled in by ssh_config.d/100-macos.conf) says
+# `KexAlgorithms ^ecdh-sha2-nistp256`, which moves classical ECDH to the front
+# of the client's list, and the client's first match is what gets negotiated.
+# ssh keeps the first value it reads for a keyword and reads ~/.ssh/config
+# before /etc/ssh, so one line here, outside any Host block, wins. The `^`
+# keeps the classical algorithms as fallbacks for servers without ML-KEM or
+# sntrup.
+#
+# Written at the very top. An `Include ~/.ssh/config.private` that
+# dotfiles_ensure_ssh_include later puts above it is fine: ssh restores the
+# Host context when an included file ends. Idempotent, and an owner's own
+# KexAlgorithms line anywhere in the file is left alone.
+dotfiles_ensure_ssh_kex() {
+  local ssh_dir="$HOME/.ssh"
+  local ssh_config="$ssh_dir/config"
+  local line='KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com'
+  local tmp
+
+  mkdir -p "$ssh_dir"
+  chmod 700 "$ssh_dir"
+
+  if grep -qiE '^[[:space:]]*KexAlgorithms[[:space:]]' "$ssh_config" 2>/dev/null; then
+    return 0
+  fi
+
+  if [[ -f "$ssh_config" ]]; then
+    cp "$ssh_config" "$ssh_config.backup.$(date +%Y%m%d%H%M%S)"
+  fi
+
+  tmp=$(mktemp "$ssh_dir/config.XXXXXX") || return 1
+  {
+    printf '%s\n\n' "$line"
+    cat "$ssh_config" 2>/dev/null
+  } >"$tmp"
+  chmod 600 "$tmp"
+  mv "$tmp" "$ssh_config"
+}
+
 # Make the managed ~/.ssh/config include the private hosts file that
 # `dotfiles private link` puts at ~/.ssh/config.private.
 #

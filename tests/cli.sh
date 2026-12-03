@@ -322,6 +322,22 @@ t "A9.17c" "the helper stays idempotent once the block is there" '
   W=$(sandbox); mkdir -p "$W/h/.ssh"
   (HOME="$W/h"; source scripts/lib/ssh.sh; dotfiles_ensure_ssh_config; dotfiles_ensure_ssh_config)
   [ "$(grep -c "^Host \*" "$W/h/.ssh/config")" = "1" ]'
+t "A9.17d" "post-quantum KexAlgorithms goes above the first Host block" '
+  W=$(sandbox); mkdir -p "$W/h/.ssh"
+  printf "Host github.com\n  User git\n" > "$W/h/.ssh/config"
+  (HOME="$W/h"; source scripts/lib/ssh.sh; dotfiles_ensure_ssh_kex)
+  k=$(grep -n "^KexAlgorithms \^mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com$" "$W/h/.ssh/config" | cut -d: -f1)
+  h=$(grep -n "^Host " "$W/h/.ssh/config" | head -1 | cut -d: -f1)
+  [ -n "$k" ] && [ "$k" -lt "$h" ] && grep -q "User git" "$W/h/.ssh/config"'
+t "A9.17e" "the KexAlgorithms helper is idempotent and keeps an owner-set line" '
+  W=$(sandbox); mkdir -p "$W/h/.ssh"
+  (HOME="$W/h"; source scripts/lib/ssh.sh; dotfiles_ensure_ssh_kex; dotfiles_ensure_ssh_kex)
+  [ "$(grep -c "^KexAlgorithms" "$W/h/.ssh/config")" = "1" ] &&
+  printf "KexAlgorithms curve25519-sha256\nHost *\n" > "$W/h/.ssh/config" &&
+  (HOME="$W/h"; source scripts/lib/ssh.sh; dotfiles_ensure_ssh_kex) &&
+  [ "$(grep -c "^KexAlgorithms" "$W/h/.ssh/config")" = "1" ]'
+t "A9.17f" "install --ssh and private link both apply the KexAlgorithms helper" \
+  'grep -q dotfiles_ensure_ssh_kex <(code_of bin/dotfiles) && grep -q dotfiles_ensure_ssh_kex <(code_of bin/dotfiles-private)'
 t "A9.18" "link no longer seeds spicetify" \
   '! grep -q spicetify <(code_of bin/dotfiles)'
 

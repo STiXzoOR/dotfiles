@@ -384,6 +384,7 @@ sub_install_ssh() {
   # reach it. macOS runs an agent through launchd, which is what
   # AddKeysToAgent/UseKeychain in ~/.ssh/config are written for.
   dotfiles_ensure_ssh_config
+  dotfiles_ensure_ssh_kex
   if ssh-add --apple-use-keychain "$HOME/.ssh/id_ed25519"; then
     ok
   else
