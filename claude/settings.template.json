@@ -23,9 +23,10 @@
   "permissions": {
     "allow": [],
     "deny": [],
-    "defaultMode": "auto"
+    "defaultMode": "bypassPermissions"
   },
 
+  "skipDangerousModePermissionPrompt": true,
   "autoUpdatesChannel": "latest",
   "minimumVersion": "2.1.277",
 
