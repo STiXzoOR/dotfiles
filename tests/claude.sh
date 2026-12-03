@@ -786,6 +786,22 @@ t "SW.9" "the SessionStart mode prints nothing and spares the worktree the sessi
   [ -z "$out" ] && _sw_kept "$W"'
 t "SW.10" "the settings template runs the sweep at session start" \
   'jq -r ".hooks.SessionStart[].hooks[].command" claude/settings.template.json | grep -qx "bash \$HOME/.claude/hooks/worktree-sweep.sh --session"'
+# --only: the session that owns a worktree retires it as soon as its PR merges,
+# instead of leaving it for the next session's sweep.
+t "SW.11" "--only retires that worktree and leaves another merged one alone" '
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main
+  q=$(_wt_create "$W" ab2-y); git -C "$q" -c user.name=t -c user.email=t@t commit -q --allow-empty -m work
+  printf "[{\"number\":8,\"baseRefName\":\"main\",\"headRefOid\":\"%s\"}]" "$(git -C "$q" rev-parse HEAD)" >"$W/prs/feat_ab2-y.json"
+  _sw_run "$W" --only "$W/repo/.claude/worktrees/ab1-x" && _sw_gone "$W" && [ -d "$q" ]'
+t "SW.12" "--only without a merged PR keeps everything, says why and fails" '
+  W=$(sandbox); _sw_env "$W"
+  ! _sw_run "$W" --only "$W/repo/.claude/worktrees/ab1-x" && _sw_kept "$W" &&
+  grep -q "kept .*ab1-x: no merged PR" "$W/sw.err"'
+t "SW.13" "--only runs from inside the worktree itself, with no repo argument" '
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main; h=$PWD/claude/hooks/worktree-sweep.sh
+  p=$W/repo/.claude/worktrees/ab1-x
+  (cd "$p" && env -i HOME="$W/home" PATH="$W/bin:/usr/bin:/bin" bash "$h" --only "$p" >"$W/sw.out" 2>"$W/sw.err") &&
+  _sw_gone "$W"'
 
 section "SY — session sync hook"
 # The vault lives in iCloud Drive, which evicts notes to dataless placeholders.

@@ -19,9 +19,23 @@ APFS. That covers `EnterWorktree`, `claude --worktree`, subagents with
   `<repo>/.worktrees/` when the repo keeps a gitignored one, otherwise
   `<repo>/.claude/worktrees/`. A branch that already exists is checked out.
 - In a repo with `dotfiles.worktreeSweep` set, a worktree whose PR has merged
-  into its base is removed at the next session start, with its local and
-  remote branch (`~/.claude/hooks/worktree-sweep.sh`). Never delete those
-  branches or worktrees by hand to tidy up; that is the sweep's job.
+  into its base is retired with its local and remote branch by
+  `~/.claude/hooks/worktree-sweep.sh`, and only that script retires them.
+  Never delete those worktrees or branches by hand (`git worktree remove`,
+  `git branch -D`, `git push --delete`).
+- Clean up your own worktree in the same session, as soon as its PR is merged
+  (you merged it, or `gh pr view --json state` says `MERGED`). Do not leave it
+  for the next session:
+  1. If you entered it with `EnterWorktree`, leave it with `ExitWorktree`,
+     action `keep`. Never use action `remove` here: it force-removes the
+     worktree and leaves the branch behind.
+  2. Run `bash ~/.claude/hooks/worktree-sweep.sh --only <worktree path>`. If
+     the session started inside the worktree, run it from there and then `cd`
+     to the main checkout.
+  3. The script removes the worktree and both branches only when the worktree
+     is clean and the merged PR's head is its current commit. Otherwise it
+     keeps everything and says why: report that and stop, do not force it.
+- Any other merged worktree is retired at the next session start in that repo.
 - Use the `git-twig` skill and `git twig` directly only for what the hook does
   not cover: a worktree outside a Claude Code session, `git twig list`,
   `adopt`, `move`, `lock`, `prune` or `repair`. Ask before removing, moving or
