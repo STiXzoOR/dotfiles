@@ -12,7 +12,8 @@
 # here -- Claude Code keeps them.
 
 set -uo pipefail
-export PATH="$HOME/.local/share/mise/shims:/opt/homebrew/bin:$PATH"
+# Appended, not prepended: the caller's PATH wins, these only fill the gaps.
+export PATH="$PATH:$HOME/.local/share/mise/shims:/opt/homebrew/bin"
 
 die() { echo "worktree-remove: $*" >&2; exit 1; }
 
@@ -31,6 +32,8 @@ common=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir 2>/dev
 
 git -C "$common" worktree remove --force "$path" >&2 || die "git worktree remove failed for $path"
 
+# Only the hook's own throwaway worktree-* branches. A branch under a repo's own
+# prefix is real work: worktree-sweep.sh retires it once its PR has merged.
 case "$branch" in
   worktree-*) git -C "$common" branch -d "$branch" >&2 2>/dev/null ||
     echo "worktree-remove: kept $branch, it has unmerged commits" >&2 ;;

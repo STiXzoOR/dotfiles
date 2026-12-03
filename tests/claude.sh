@@ -689,8 +689,102 @@ t "WT.9" "the remove hook keeps a worktree branch that holds unmerged commits" '
   printf "{\"hook_event_name\":\"WorktreeRemove\",\"cwd\":\"%s\",\"worktree_path\":\"%s\"}" "$W/repo" "$p" |
     env -i HOME="$W/home" PATH="$W/bin:/usr/bin:/bin" bash claude/hooks/worktree-remove.sh 2>/dev/null &&
   [ ! -e "$p" ] && git -C "$W/repo" rev-parse -q --verify refs/heads/worktree-work >/dev/null'
+t "WT.13" "dotfiles.worktreeBranchPrefix replaces worktree- in the branch name" '
+  W=$(sandbox); _wt_env "$W"; git -C "$W/repo" config dotfiles.worktreeBranchPrefix feat/
+  p=$(_wt_create "$W" ab12-fix) && [ "$(git -C "$p" branch --show-current)" = feat/ab12-fix ] &&
+  grep -q "^twig new -b feat/ab12-fix " "$W/twig.log"'
+t "WT.14" "a branch that already exists is checked out, not recreated" '
+  W=$(sandbox); _wt_env "$W"; git -C "$W/repo" config dotfiles.worktreeBranchPrefix feat/
+  git -C "$W/repo" branch feat/ab12-old feature && p=$(_wt_create "$W" ab12-old) &&
+  [ "$(git -C "$p" branch --show-current)" = feat/ab12-old ] &&
+  [ "$(git -C "$p" rev-parse HEAD)" = "$(git -C "$W/repo" rev-parse feature)" ]'
+t "WT.15" "dotfiles.worktreeBase picks the base branch on origin and records it on the branch" '
+  W=$(sandbox); _wt_env "$W"
+  git -C "$W/origin" branch dev && git -C "$W/origin" checkout -q dev &&
+  git -C "$W/origin" -c user.name=t -c user.email=t@t commit -q --allow-empty -m on-dev && git -C "$W/origin" checkout -q main
+  git -C "$W/repo" config dotfiles.worktreeBase dev
+  p=$(_wt_create "$W" ondev) && [ "$(git -C "$p" rev-parse HEAD)" = "$(git -C "$W/origin" rev-parse dev)" ] &&
+  [ "$(git -C "$W/repo" config branch.worktree-ondev.dotfilesBase)" = dev ]'
+t "WT.16" "the remove hook never deletes a prefixed branch, even a merged one" '
+  W=$(sandbox); _wt_env "$W"; git -C "$W/repo" config dotfiles.worktreeBranchPrefix feat/
+  p=$(_wt_create "$W" keep) && [ -d "$p" ] &&
+  printf "{\"worktree_path\":\"%s\"}" "$p" | env -i HOME="$W/home" PATH="$W/bin:/usr/bin:/bin" bash claude/hooks/worktree-remove.sh 2>/dev/null &&
+  [ ! -e "$p" ] && git -C "$W/repo" rev-parse -q --verify refs/heads/feat/keep >/dev/null'
 t "WT.10" "the settings template registers both worktree hooks" '
   [ "$(jq -r ".hooks.WorktreeCreate[0].hooks[0].command" claude/settings.template.json)" = "bash \$HOME/.claude/hooks/worktree-create.sh" ] &&
   [ "$(jq -r ".hooks.WorktreeRemove[0].hooks[0].command" claude/settings.template.json)" = "bash \$HOME/.claude/hooks/worktree-remove.sh" ]'
+
+#############################################################################
+section "SW — worktrees of merged PRs are swept (opt-in per repo)"
+#############################################################################
+# A stub gh answers `gh pr list --head <branch> --state merged` from
+# $W/prs/<branch with / as _>.json; with no file it answers [].
+
+_sw_env() { # _sw_env <dir> -- _wt_env plus an opted-in repo, a pushed feat/ab1-x worktree and a gh stub
+  local W=$1
+  _wt_env "$W"; mkdir -p "$W/prs"
+  cat >"$W/bin/gh" <<GH
+#!/bin/sh
+echo "gh \$*" >>"$W/gh.log"
+b=""; prev=""
+for a in "\$@"; do [ "\$prev" = --head ] && b=\$a; prev=\$a; done
+f="$W/prs/\$(printf %s "\$b" | tr / _).json"
+if [ -f "\$f" ]; then cat "\$f"; else echo "[]"; fi
+GH
+  chmod +x "$W/bin/gh"
+  git -C "$W/repo" config dotfiles.worktreeSweep true
+  git -C "$W/repo" config dotfiles.worktreeBranchPrefix feat/
+  p=$(_wt_create "$W" ab1-x)
+  git -C "$p" -c user.name=t -c user.email=t@t commit -q --allow-empty -m work
+  git -C "$p" push -q origin feat/ab1-x 2>/dev/null
+}
+_sw_merged() { # _sw_merged <dir> <base> -- a merged PR for feat/ab1-x at its current head
+  printf "[{\"number\":7,\"baseRefName\":\"%s\",\"headRefOid\":\"%s\",\"mergedAt\":\"2026-12-01T00:00:00Z\"}]" \
+    "$2" "$(git -C "$1/repo" rev-parse feat/ab1-x)" >"$1/prs/feat_ab1-x.json"
+}
+_sw_run() { # _sw_run <dir> [args...]
+  local W=$1; shift
+  env -i HOME="$W/home" PATH="$W/bin:/usr/bin:/bin" bash claude/hooks/worktree-sweep.sh "$@" "$W/repo" >"$W/sw.out" 2>"$W/sw.err"
+}
+_sw_gone() { # the worktree, the local branch and the remote branch are all gone
+  [ ! -e "$1/repo/.claude/worktrees/ab1-x" ] &&
+  ! git -C "$1/repo" rev-parse -q --verify refs/heads/feat/ab1-x >/dev/null &&
+  ! git -C "$1/origin" rev-parse -q --verify refs/heads/feat/ab1-x >/dev/null
+}
+_sw_kept() {
+  [ -d "$1/repo/.claude/worktrees/ab1-x" ] &&
+  git -C "$1/repo" rev-parse -q --verify refs/heads/feat/ab1-x >/dev/null &&
+  git -C "$1/origin" rev-parse -q --verify refs/heads/feat/ab1-x >/dev/null
+}
+
+t "SW.1" "a clean worktree whose PR merged into its base loses the worktree, the local and the remote branch" '
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main; _sw_run "$W" && _sw_gone "$W"'
+t "SW.2" "no merged PR: everything stays" '
+  W=$(sandbox); _sw_env "$W"; _sw_run "$W" && _sw_kept "$W"'
+t "SW.3" "uncommitted changes in the worktree: everything stays" '
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main; echo x >"$W/repo/.claude/worktrees/ab1-x/new.txt"
+  _sw_run "$W"; _sw_kept "$W"'
+t "SW.4" "commits after the merged PR head: everything stays" '
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main
+  git -C "$W/repo/.claude/worktrees/ab1-x" -c user.name=t -c user.email=t@t commit -q --allow-empty -m later
+  _sw_run "$W"; _sw_kept "$W"'
+t "SW.5" "merged into a different base than the one it started from: everything stays" '
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" feat/other; _sw_run "$W"; _sw_kept "$W"'
+t "SW.6" "a repo without dotfiles.worktreeSweep is never swept and gh is never asked" '
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main; git -C "$W/repo" config --unset dotfiles.worktreeSweep
+  _sw_run "$W"; _sw_kept "$W" && [ ! -s "$W/gh.log" ]'
+t "SW.7" "--dry-run says what it would remove and changes nothing" '
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main; _sw_run "$W" --dry-run && _sw_kept "$W" &&
+  grep -q "would remove .*ab1-x" "$W/sw.out"'
+t "SW.8" "a branch outside the prefix is never swept" '
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main; git -C "$W/repo" config dotfiles.worktreeBranchPrefix other/
+  _sw_run "$W"; _sw_kept "$W"'
+t "SW.9" "the SessionStart mode prints nothing and spares the worktree the session is in" '
+  W=$(sandbox); _sw_env "$W"; _sw_merged "$W" main
+  out=$(printf "{\"cwd\":\"%s\"}" "$W/repo/.claude/worktrees/ab1-x" |
+    env -i HOME="$W/home" PATH="$W/bin:/usr/bin:/bin" WORKTREE_SWEEP_FOREGROUND=1 bash claude/hooks/worktree-sweep.sh --session)
+  [ -z "$out" ] && _sw_kept "$W"'
+t "SW.10" "the settings template runs the sweep at session start" \
+  'jq -r ".hooks.SessionStart[].hooks[].command" claude/settings.template.json | grep -qx "bash \$HOME/.claude/hooks/worktree-sweep.sh --session"'
 
 finish
