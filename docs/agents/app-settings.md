@@ -129,13 +129,24 @@ custom definition if the built-in one misses a path, then run
    path` at the staging directory (mackup refuses paths outside `$HOME`).
 4. Refuse when anything staged is a symlink, when a plist is zero bytes, fails
    `plutil -lint` or is not an XML or binary plist (`plutil -lint` alone accepts a
-   file that just says `garbage`), when mackup reports a TCC denial (reported per app), or when
-   nothing was staged at all. The previous snapshot is untouched in every case.
+   file that just says `garbage`), or when
+   nothing was staged at all. An app macOS denies is left out and named, and the
+   snapshot is marked partial (below). The previous snapshot is untouched in every case.
 5. Copy the staging tree to `<store>/<machine>/snapshots/<UTC timestamp>` under a
    `.tmp-` name, verify it with `diff -r`, write a `MANIFEST` and verify the copy
    against it, rename it, write the snapshot name to
    `<store>/<machine>/latest` (a plain text file, no symlinks in iCloud), and keep
-   the newest 14 snapshots per machine.
+   the newest 14 snapshots per machine, plus the newest complete one when it is
+   older. `latest` is only a hint: `restore` and `list` use the newest snapshot
+   folder, so failing to replace the marker is a warning, not a failed backup.
+
+**Partial snapshots.** A `PARTIAL` file at the root of a snapshot lists the apps
+it lacks, one per line. `list` shows them, and `restore` names them, leaves
+their settings alone and names the newest complete snapshot. The scheduled run
+always leaves out apps whose container exists in `~/Library/Containers` or
+`~/Library/Group Containers`, because macOS guards those; run `dotfiles apps
+backup` by hand now and then to include them. A rescue copy is never partial: a
+denial there stops the restore.
 
 `<store>` is `~/Library/Mobile Documents/com~apple~CloudDocs/Mackup`
 (`DOTFILES_APPS_STORE` overrides it). `<machine>` is `DOTFILES_MACHINE_NAME` or
@@ -223,12 +234,15 @@ it. Once iCloud Drive has synced and the apps are installed (and quit):
 ## TCC notes
 
 mackup reads `~/Library/Preferences` and the odd `~/Library/Application Support`
-folder without a prompt. Files inside `~/Library/Containers/<bundle-id>` read
-without one from an interactive shell on this setup, but a launchd job cannot
-answer a prompt if macOS ever asks. A denial shows up in mackup's output as
-`Operation not permitted` or `permission issue`; the wrapper reports it by app
-and publishes nothing. Grant the terminal (or `/bin/bash` for the agent) Full Disk
-Access, or take the app off the allowlist.
+folder without a prompt. For files inside `~/Library/Containers/<bundle-id>`
+macOS can ask, naming the Homebrew Python that runs mackup, and it asked again on
+the next run. Under launchd that meant a daily denial on one Mac and a run stuck
+on the dialog on the other, so the agent does not read them. A denial shows up
+in mackup's output as `Operation not permitted` or `permission issue`; the
+wrapper reports it by app and publishes the rest as a partial snapshot.
+
+The agent can also be refused when it replaces `latest` in iCloud Drive, which is
+why that file is only a hint.
 
 ## Leftovers
 

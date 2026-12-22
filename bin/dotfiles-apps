@@ -75,8 +75,10 @@ allowlist() {
 
 # The runtime mackup config: the shipped one with [storage] path pointing at
 # the real staging directory, relative to $HOME (mackup refuses anything else).
+# `write_run_cfg "<app> <app>"` leaves those apps out. The caller must make sure
+# some app remains: with an empty list mackup backs up everything it supports.
 write_run_cfg() {
-  local rel
+  local rel omit="${1:-}"
   case "$STATE" in
     "$HOME"/*) rel="${STAGE#"$HOME"/}" ;;
     *)
@@ -87,8 +89,9 @@ write_run_cfg() {
   [ -f "$CFG_SRC" ] || { err "no mackup config at $CFG_SRC"; return 1; }
   # mackup (even `show`) refuses a storage path that does not exist.
   mkdir -p "$STAGE" || return 1
-  awk -v rel="$rel" '
-    /^\[/ { s = ($0 == "[storage]") }
+  awk -v rel="$rel" -v omit=" $omit " '
+    /^\[/ { s = ($0 == "[storage]"); a = ($0 == "[applications_to_sync]") }
+    a && NF && index(omit, " " $1 " ") { next }
     s && /^path[[:space:]]*=/ { print "path = " rel; next }
     { print }
   ' "$CFG_SRC" >"$RUN_CFG.tmp" && mv "$RUN_CFG.tmp" "$RUN_CFG"
@@ -113,6 +116,35 @@ app_paths() {
 cleanup() {
   rm -rf "$PATHS_CACHE"
   release_lock
+}
+
+# Allowlisted apps with settings in a sandbox container on this Mac. macOS asks
+# before another program reads one, and asks again on later runs, so an
+# unattended backup would be denied or wait on the prompt. The container folder
+# itself can be seen without asking.
+container_apps() {
+  local app p rest
+  for app in $(allowlist); do
+    while IFS= read -r p; do
+      case "$p" in
+        "Library/Containers/"*)
+          rest="${p#Library/Containers/}"
+          p="Library/Containers/${rest%%/*}"
+          ;;
+        "Library/Group Containers/"*)
+          rest="${p#Library/Group Containers/}"
+          p="Library/Group Containers/${rest%%/*}"
+          ;;
+        *) continue ;;
+      esac
+      if [ -d "$HOME/$p" ]; then
+        printf '%s\n' "$app"
+        break
+      fi
+    done <<EOF
+$(app_paths "$app")
+EOF
+  done
 }
 
 # Process names for an app, from processes.list (`app|process`). `app|-` marks
@@ -195,7 +227,7 @@ marker_liars() {
     # The script and the files every defaults script sources. A variable, not
     # a pipe into grep -q: pipefail would turn grep's early exit into a miss.
     code=$(sed 's/#.*$//' "$DOTFILES_DIR/macos/defaults-$name.sh" "$DOTFILES_DIR/scripts/echos.sh" "$DOTFILES_DIR/scripts/requirers.sh" 2>/dev/null)
-    if printf '%s\n' "$code" | grep -Eq '(^|[^[:alnum:]_])(ln|LN)([^[:alnum:]_]|$)|symbolic'; then
+    if grep -Eq '(^|[^[:alnum:]_])(ln|LN)([^[:alnum:]_]|$)|symbolic' <<<"$code"; then
       printf '%s\n' "$name"
     fi
   done
@@ -261,7 +293,7 @@ unmapped_apps() {
   for d in "$DOTFILES_DIR"/apps/*/; do
     [ -d "$d" ] || continue
     name=$(basename "$d")
-    printf '%s\n' "$known" | grep -Fxq -- "$name" || printf '%s\n' "$name"
+    grep -Fxq -- "$name" <<<"$known" || printf '%s\n' "$name"
   done
 }
 
@@ -563,10 +595,25 @@ strip_ansi() { sed "s/$(printf '\033')\[[0-9;]*m//g"; }
 
 # Local files to a fresh staging tree with `mackup backup`, then validate.
 # `stage_local rescue` is lenient about the plists' contents (see
-# validate_plists) and still refuses symlinks and TCC denials.
+# validate_plists) and still refuses symlinks and TCC denials: a restore may
+# only overwrite what the rescue copy holds. Any other run leaves a denied app
+# out and names it in PARTIAL at the root of the tree (one app per line).
+# `stage_local scheduled` does not even ask for the container apps.
 stage_local() {
-  local mode="${1:-}" out="$STATE/last-mackup.log" rc denials
-  write_run_cfg || return 1
+  local mode="${1:-}" out="$STATE/last-mackup.log" rc denials omit="" missing=""
+  if [ "$mode" = scheduled ]; then
+    omit=$(container_apps | tr '\n' ' ')
+    omit="${omit% }"
+    if [ -n "$omit" ]; then
+      say "left out (kept in a container, which macOS guards; run 'dotfiles apps backup' by hand to include): $omit"
+      missing="$omit"
+    fi
+    if [ -z "$(allowlist | awk -v omit=" $omit " '!index(omit, " " $1 " ")')" ]; then
+      err "nothing to back up without the container apps, so no snapshot was published"
+      return 3
+    fi
+  fi
+  write_run_cfg "$omit" || return 1
   case "$STAGE" in "$STATE"/*) ;; *) err "bad staging path"; return 1 ;; esac
   rm -rf "$STAGE"
   mkdir -p "$STAGE" || return 1
@@ -586,7 +633,9 @@ stage_local() {
   if [ -n "$denials" ]; then
     err "macOS denied access (TCC / permissions); grant the terminal Full Disk Access or drop the app from the allowlist:"
     printf '%s\n' "$denials" | sed 's/^/  /' >&2
-    return 1
+    # A denial that names no app cannot be recorded, so it still refuses.
+    if [ "$mode" = rescue ] || printf '%s\n' "$denials" | grep '^?' >/dev/null; then return 1; fi
+    missing="$missing $(printf '%s\n' "$denials" | sed 's/: .*//' | sort -u | tr '\n' ' ')"
   fi
   if [ "$rc" -ne 0 ]; then
     err "mackup backup failed (exit $rc); last output:"
@@ -600,8 +649,25 @@ stage_local() {
   if [ "$mode" = rescue ]; then
     validate_symlinks "$STAGE" && validate_plists "$STAGE" keep
   else
-    validate_tree "$STAGE"
+    validate_tree "$STAGE" || return 1
+    # shellcheck disable=SC2086
+    [ -z "$missing" ] || printf '%s\n' $missing >"$STAGE/PARTIAL"
   fi
+}
+
+# The apps a snapshot was published without, on one line; empty when complete.
+missing_from() {
+  [ -f "$1/PARTIAL" ] || return 0
+  tr '\n' ' ' <"$1/PARTIAL" | sed 's/ $//'
+}
+
+# The newest snapshot under <parent> with no PARTIAL, or nothing.
+newest_complete() {
+  local d last=""
+  for d in $(snapshot_names "$1"); do
+    [ -e "$1/$d/PARTIAL" ] || last="$d"
+  done
+  printf '%s' "$last"
 }
 
 # Snapshot directory names under <parent>, oldest first. Names are UTC
@@ -686,9 +752,10 @@ verify_manifest() { # verify_manifest <snapshot dir>
 }
 
 # publish <parent> <keep>: copy STAGE to <parent>/<UTC timestamp> under a
-# temp name, rename when complete, then rotate. Echoes the snapshot name.
+# temp name, rename when complete, then rotate. Echoes the snapshot name. The
+# newest complete snapshot is never rotated out by partial ones.
 publish() {
-  local parent="$1" keep="$2" ts name n=1 tmp count drop
+  local parent="$1" keep="$2" ts name n=1 tmp count drop whole
   ts=$(date -u +%Y%m%dT%H%M%SZ)
   name="$ts"
   mkdir -p "$parent" || { err "cannot create $parent"; return 1; }
@@ -706,7 +773,9 @@ publish() {
 
   count=$(snapshot_names "$parent" | grep -c .)
   if [ "$count" -gt "$keep" ]; then
+    whole=$(newest_complete "$parent")
     for drop in $(snapshot_names "$parent" | head -n "$((count - keep))"); do
+      [ "$drop" != "$whole" ] || continue
       rm -rf "${parent:?}/$drop"
     done
   fi
@@ -778,8 +847,19 @@ rotate_log() {
   return 0
 }
 
+# write_latest <machine> <snapshot>: the marker is a hint for people and for the
+# skip gate; restore and list read the snapshot folders. macOS can refuse the
+# agent's replacement of a file in iCloud Drive, and a saved snapshot is not a
+# failed backup.
+write_latest() {
+  local f="$STORE/$1/latest"
+  printf '%s\n' "$2" >"$f.tmp" && mv -f "$f.tmp" "$f" && return 0
+  rm -f "$f.tmp"
+  err "could not update $f; the snapshot itself is saved, and restore uses the newest snapshot"
+}
+
 cmd_backup() {
-  local scheduled=0 machine snap arg logf reason
+  local scheduled=0 machine snap arg logf reason mode="" missing
   for arg in "$@"; do
     case "$arg" in
       --scheduled) scheduled=1 ;;
@@ -818,13 +898,15 @@ cmd_backup() {
   take_lock || return 1
   cmd_check || return 1
   guard_symlinks || return 1
-  stage_local || return 1
+  [ "$scheduled" -eq 1 ] && mode=scheduled
+  stage_local "$mode" || return 1
+  missing=$(missing_from "$STAGE")
   snap=$(publish "$STORE/$machine/snapshots" 14) || return 1
-  printf '%s\n' "$snap" >"$STORE/$machine/latest.tmp" && mv -f "$STORE/$machine/latest.tmp" "$STORE/$machine/latest" || return 1
+  write_latest "$machine" "$snap"
   if [ "$scheduled" -eq 1 ]; then
-    printf '%s ok: %s/%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$machine" "$snap"
+    printf '%s ok: %s/%s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$machine" "$snap" "${missing:+ (partial, without: $missing)}"
   else
-    say "backed up to $STORE/$machine/snapshots/$snap"
+    say "backed up to $STORE/$machine/snapshots/$snap${missing:+ (partial, without: $missing)}"
   fi
 }
 
@@ -1045,7 +1127,7 @@ restore_preflight() {
 }
 
 cmd_restore() {
-  local from="" snap="" machine dir
+  local from="" snap="" machine dir missing whole
   while [ $# -gt 0 ]; do
     case "$1" in
       --from)
@@ -1059,21 +1141,26 @@ cmd_restore() {
   done
 
   machine="${from:-$(dotfiles_machine_name)}" || return 1
-  printf '%s' "$machine" | grep -Eq '^[A-Za-z0-9-]+$' || { err "invalid machine name '$machine'"; return 2; }
+  grep -Eq '^[A-Za-z0-9-]+$' <<<"$machine" || { err "invalid machine name '$machine'"; return 2; }
   if [ -n "$snap" ]; then
-    printf '%s' "$snap" | grep -Eq '^[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$' || { err "invalid snapshot name '$snap'"; return 2; }
+    grep -Eq '^[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$' <<<"$snap" || { err "invalid snapshot name '$snap'"; return 2; }
   fi
 
   restore_preflight || return 1
-  machine_dirs | grep -Fxq -- "$machine" || { err "no snapshots for '$machine' in $STORE (see: dotfiles apps list)"; return 1; }
+  grep -Fxq -- "$machine" < <(machine_dirs) || { err "no snapshots for '$machine' in $STORE (see: dotfiles apps list)"; return 1; }
   if [ -z "$snap" ]; then
-    snap=$(tr -d '[:space:]' <"$STORE/$machine/latest" 2>/dev/null)
-    printf '%s' "$snap" | grep -Eq '^[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$' || { err "no valid 'latest' for '$machine'; name a snapshot (see: dotfiles apps list)"; return 1; }
+    snap=$(snapshot_names "$STORE/$machine/snapshots" | tail -n 1)
+    [ -n "$snap" ] || { err "no snapshots for '$machine' in $STORE (see: dotfiles apps list)"; return 1; }
   fi
   dir="$STORE/$machine/snapshots/$snap"
 
   materialise "$dir" || return 1
   [ -d "$dir" ] || { err "no such snapshot: $machine/$snap (see: dotfiles apps list)"; return 1; }
+  missing=$(missing_from "$dir")
+  if [ -n "$missing" ]; then
+    whole=$(newest_complete "$STORE/$machine/snapshots")
+    say "$snap is a partial snapshot, without: $missing (those settings stay as they are${whole:+; the newest complete one is $whole})"
+  fi
   apply_snapshot "$dir" || return 1
   say "restored $machine/$snap"
   if [ -n "$DOMAIN_OVERLAP_APPS" ]; then
@@ -1098,22 +1185,22 @@ machine_dirs() {
   for d in "$STORE"/*/; do
     [ -d "$d/snapshots" ] || continue
     m=$(basename "$d")
-    printf '%s' "$m" | grep -Eq '^[A-Za-z0-9-]+$' && printf '%s\n' "$m"
+    grep -Eq '^[A-Za-z0-9-]+$' <<<"$m" && printf '%s\n' "$m"
   done
 }
 
 cmd_list() {
-  local m d latest found=0
+  local m d latest missing found=0
   if [ -d "$STORE" ]; then
     for m in $(machine_dirs); do
-      latest=$(tr -d '[:space:]' <"$STORE/$m/latest" 2>/dev/null)
+      latest=$(snapshot_names "$STORE/$m/snapshots" | tail -n 1)
       for d in $(snapshot_names "$STORE/$m/snapshots"); do
         found=1
-        if [ "$d" = "$latest" ]; then
-          printf '%-24s %s  (latest)\n' "$m" "$d"
-        else
-          printf '%-24s %s\n' "$m" "$d"
-        fi
+        missing=$(missing_from "$STORE/$m/snapshots/$d")
+        printf '%-24s %s' "$m" "$d"
+        [ "$d" = "$latest" ] && printf '  (latest)'
+        [ -n "$missing" ] && printf '  (partial, without: %s)' "$missing"
+        printf '\n'
       done
     done
   fi

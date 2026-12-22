@@ -293,9 +293,6 @@ t "H6" "a zero-byte plist blocks publishing" \
    refused "zero-byte plist" backup && [ "$(nsnaps)" -eq 0 ]'
 t "H7" "a staged symlink is refused" \
   'W=$(newenv); APPS_ENV="STUB_PLANT_LINK=1" refused "symlink" backup && [ "$(nsnaps)" -eq 0 ]'
-t "H8" "a TCC denial is reported by app and nothing is published" \
-  'W=$(newenv); out=$(APPS_ENV="STUB_DENY=beta" run_apps backup 2>&1); rc=$?
-   [ "$rc" -ne 0 ] && printf "%s\n" "$out" | grep -q "beta" && printf "%s\n" "$out" | grep -qi "not permitted\|permission" && [ "$(nsnaps)" -eq 0 ]'
 t "H9" "rotation keeps the newest 14 snapshots per machine" \
   'W=$(newenv); i=0; while [ $i -lt 15 ]; do mk_snap macA "20200101T0000$(printf %02d $i)Z"; i=$((i + 1)); done
    [ "$(nsnaps)" -eq 15 ] && run_apps backup && [ "$(nsnaps)" -eq 14 ] &&
@@ -892,5 +889,59 @@ t "K5" "each of check and restore calls mackup show at most once per allowlisted
    [ "$(grep -c " show alpha\$" "$W/log")" -eq 1 ] && [ "$(grep -c " show beta\$" "$W/log")" -eq 1 ] &&
    : >"$W/log" && run_apps restore &&
    [ "$(grep -c " show alpha\$" "$W/log")" -eq 1 ] && [ "$(grep -c " show beta\$" "$W/log")" -eq 1 ]'
+
+#############################################################################
+section "P -- partial snapshots, and a latest marker that cannot be replaced"
+#############################################################################
+# macOS denies (or stops on a prompt for) sandbox containers under launchd, and
+# one denied app used to cost the whole backup, every day.
+CPLIST="Library/Containers/com.example.boxed/Data/Library/Preferences/com.example.boxed.plist"
+boxenv() { # a sandbox with a third app, boxed, whose settings are in a container
+  local w; w=$(newenv) || return 1
+  mkdir -p "$w/home/$(dirname "$CPLIST")"; printf '%s\n' "$PLIST_OK" >"$w/home/$CPLIST"
+  add_app "$w" boxed "$CPLIST"; set_allow "$w" alpha beta boxed; printf '%s' "$w"
+}
+newest() { snaps "$@" | sort | tail -n 1; }
+# locked <command>: run it while latest cannot be replaced (mv fails with
+# "Operation not permitted", as it does for the agent in iCloud Drive).
+locked() { local rc; chflags uchg "$W/icloud/macA/latest"; "$@"; rc=$?; chflags nouchg "$W/icloud/macA/latest"; return "$rc"; }
+
+t "P1" "a denied app is named and left out, and the other apps are still published" \
+  'W=$(newenv); out=$(APPS_ENV="STUB_DENY=beta" run_apps backup 2>&1); rc=$?; s="$W/icloud/macA/snapshots/$(newest)"
+   [ "$rc" -eq 0 ] && [ "$(nsnaps)" -eq 1 ] && printf "%s\n" "$out" | grep -q "beta.*not permitted" &&
+   [ -f "$s/Mackup/Library/Preferences/com.example.alpha.plist" ] && [ "$(command cat "$s/PARTIAL")" = beta ]'
+t "P2" "when every app is denied nothing is published" \
+  'W=$(newenv); set_allow "$W" alpha; APPS_ENV="STUB_DENY=alpha" refused "nothing to back up" backup && [ "$(nsnaps)" -eq 0 ]'
+t "P3" "a denial while taking the rescue copy still stops the restore" \
+  'W=$(newenv); run_apps backup && chg && APPS_ENV="STUB_DENY=beta" refused "nothing was restored" restore &&
+   [ "$(command cat "$(alpha_plist)")" = "$PLIST_ALT" ] && [ "$(mackup_calls restore)" -eq 0 ]'
+t "P4" "a scheduled run never copies an app kept in a container, and says so in the snapshot" \
+  'W=$(boxenv); run_apps backup --scheduled && s="$W/icloud/macA/snapshots/$(newest)" &&
+   [ ! -e "$s/Mackup/Library/Containers" ] && [ -f "$s/Mackup/Library/Preferences/com.example.alpha.plist" ] &&
+   [ "$(command cat "$s/PARTIAL")" = boxed ] && grep -q "boxed" "$W/home/Library/Logs/dotfiles-apps.log"'
+t "P5" "a backup by hand includes the container app and is not partial" \
+  'W=$(boxenv); run_apps backup && s="$W/icloud/macA/snapshots/$(newest)" && [ -f "$s/Mackup/$CPLIST" ] && [ ! -e "$s/PARTIAL" ]'
+t "P6" "a container app that is not on this Mac does not make a scheduled snapshot partial" \
+  'W=$(boxenv); wipe "$W/home/Library/Containers"; run_apps backup --scheduled && [ "$(nsnaps)" -eq 1 ] && [ ! -e "$W/icloud/macA/snapshots/$(newest)/PARTIAL" ]'
+t "P7" "a scheduled run with only container apps never calls mackup with an empty list (it would copy everything)" \
+  'W=$(boxenv); set_allow "$W" boxed; refused "" backup --scheduled; [ "$(nsnaps)" -eq 0 ] && [ "$(mackup_calls backup)" -eq 0 ] &&
+   grep -q "nothing to back up" "$W/home/Library/Logs/dotfiles-apps.log"'
+t "P8" "rotation keeps the newest complete snapshot when newer partial ones fill the quota" \
+  'W=$(newenv); mk_snap macA 20200101T000000Z; mk_snap macA 20200102T000000Z; i=0
+   while [ $i -lt 14 ]; do mk_snap macA "20210101T0000$(printf %02d $i)Z"; echo beta >"$W/icloud/macA/snapshots/20210101T0000$(printf %02d $i)Z/PARTIAL"; i=$((i + 1)); done
+   APPS_ENV="STUB_DENY=beta" run_apps backup && [ -d "$W/icloud/macA/snapshots/20200102T000000Z" ] &&
+   [ ! -e "$W/icloud/macA/snapshots/20200101T000000Z" ] && [ "$(nsnaps)" -eq 15 ]'
+t "P9" "restoring a partial snapshot works and names what it lacks and the newest complete one" \
+  'W=$(newenv); orig=$(command cat "$(alpha_plist)"); mk_snap macA 20200101T000000Z; APPS_ENV="STUB_DENY=beta" run_apps backup && chg &&
+   out=$(run_apps restore 2>&1) && [ "$(command cat "$(alpha_plist)")" = "$orig" ] &&
+   printf "%s\n" "$out" | grep -q "partial.*beta" && printf "%s\n" "$out" | grep -q 20200101T000000Z'
+t "P10" "list marks a partial snapshot" \
+  'W=$(newenv); APPS_ENV="STUB_DENY=beta" run_apps backup && run_apps list | grep -q "partial.*beta"'
+t "P11" "a latest marker that cannot be replaced is a warning: the snapshot is saved and no temp file stays" \
+  'W=$(newenv); run_apps backup && sleep 1 && out=$(locked run_apps backup 2>&1); rc=$?
+   [ "$rc" -eq 0 ] && [ "$(nsnaps)" -eq 2 ] && printf "%s\n" "$out" | grep -q "snapshot itself is saved" && [ ! -e "$W/icloud/macA/latest.tmp" ]'
+t "P12" "with a stale latest marker restore and list still use the newest snapshot" \
+  'W=$(newenv); run_apps backup && chg && sleep 1 && locked run_apps backup && chg "$PLIST_THIRD" && [ "$(latest_of)" != "$(newest)" ] &&
+   run_apps list | grep -q "$(newest).*(latest" && run_apps restore && [ "$(command cat "$(alpha_plist)")" = "$PLIST_ALT" ]'
 
 finish
