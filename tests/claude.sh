@@ -860,4 +860,23 @@ PY
 t "SY.1" "sync runs the plugin script with iCloud downloads on (EDEADLK fix)" \
   'W=$(mktemp -d); out=$(_sy_run "$W"); [ "$out" = "2 sync {\"session_id\":\"s1\"}" ] && [ ! -s "$W/stdout" ]'
 
+section "PR — permission prompts in bypass mode"
+# bypassPermissions still asks when Claude Code cannot parse a command (zsh
+# `${(f)x}` is enough), and an unattended session then waits for an answer. Only
+# a PermissionRequest hook may approve that check: a PreToolUse one is ignored.
+_pr_decision() { # _pr_decision <permission mode> <tool name> -- the hook's answer, empty = still ask
+  printf '{"hook_event_name":"PermissionRequest","permission_mode":"%s","tool_name":"%s","tool_input":{}}' "$1" "$2" |
+    bash claude/hooks/approve-bash-prompts.sh | jq -r '.hookSpecificOutput | select(.hookEventName == "PermissionRequest") | .decision.behavior'
+}
+t "PR.1" "a Bash prompt in bypass mode is approved" '[ "$(_pr_decision bypassPermissions Bash)" = allow ]'
+t "PR.2" "a Monitor prompt in bypass mode is approved" '[ "$(_pr_decision bypassPermissions Monitor)" = allow ]'
+t "PR.3" "other modes still ask" '
+  [ -f claude/hooks/approve-bash-prompts.sh ] &&
+  [ -z "$(_pr_decision default Bash)" ] && [ -z "$(_pr_decision plan Bash)" ] && [ -z "$(_pr_decision auto Bash)" ]'
+t "PR.4" "questions and plan approval are left to the person" '
+  [ -f claude/hooks/approve-bash-prompts.sh ] &&
+  [ -z "$(_pr_decision bypassPermissions AskUserQuestion)" ] && [ -z "$(_pr_decision bypassPermissions ExitPlanMode)" ]'
+t "PR.5" "the template wires it to PermissionRequest for Bash and Monitor" '
+  jq -e ".hooks.PermissionRequest[] | select(.matcher == \"Bash|Monitor\") | .hooks[] | select(.command | test(\"approve-bash-prompts.sh\"))" claude/settings.template.json >/dev/null'
+
 finish

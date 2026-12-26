@@ -105,6 +105,7 @@ Everything else keeps whatever the machine already had: `model`,
 | `session-start.sh` | `SessionStart` | Prints `$VAULT_DIR/Polaris/top-of-mind.md`, capped at 2000 bytes, skipping an unedited template |
 | `sync-sessions.sh` | `UserPromptSubmit`, `Stop` | Runs the sync-claude-sessions plugin, which exports transcripts into `$VAULT_DIR/Claude-Sessions` |
 | `index-sessions.sh` | `SessionEnd` | Extracts recent sessions into the vault and updates the QMD index |
+| `approve-bash-prompts.sh` | `PermissionRequest` | In bypass mode, answers yes to the shell prompts that mode still shows, so an unattended session never waits. Safety Net stays the guard for destructive commands, but it lets `rm -rf $UNSET/*` through |
 
 Three rules govern anything added here:
 
